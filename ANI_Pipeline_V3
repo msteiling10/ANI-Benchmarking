@@ -34,7 +34,7 @@ CONDA_ENV = "ANI_conda_environment" # Conda environment containing all required 
 max_samples = 10
 
 # Tool Settings
-SUBSAMPLES = 2 #this controls the number of subsamples, high numbers will take longer
+SUBSAMPLES = 100 #this controls the number of subsamples, high numbers will take longer
 NO_READS_IN_SUBSAMPLE = 100000 # Placeholder, overwritten dynamically by 20x calculation
 THREADS = "15" #update number of used threads here
 RANDOM_SEED = 1 # Set random seed so the same area of genome is grabbed 
@@ -263,164 +263,147 @@ def subsample_trim_assemble_paired_end(
     print("\nAll subsampling, trimming, and assembly operations complete!")
 
 
-# --- PIPELINE STEP 4: RUN FASTANI (WITH TIMING) ---
-def run_fast_ani(output_folder, genomes_dir): 
-    print("=== Executing FastANI ===")
-    ref_files = [f for f in glob.glob(os.path.join(genomes_dir, "**", "*.fna"), recursive=True) + \
-                 glob.glob(os.path.join(genomes_dir, "**", "*.fasta"), recursive=True) if os.path.getsize(f) > 0]
+# --- PIPELINE STEP 4: RUN FASTANI (ALL-VS-ALL SUBSAMPLES) ---
+def run_fast_ani(output_folder): 
+    print("=== Executing FastANI (All-vs-All Subsamples) ===")
     
-    if not ref_files:
-        return
-
-    ref_list_path = "reference_genomes_list.txt"
-    with open(ref_list_path, "w") as f:
-        for ref in ref_files:
-            f.write(f"{ref}\n")
-
     contig_files = glob.glob(os.path.join(output_folder, "**", "contigs.fasta"), recursive=True)
+    contig_files = [f for f in contig_files if os.path.getsize(f) > 0]
+    
     if not contig_files:
+        print("No contig files found for FastANI.")
         return
 
+    master_list_path = "all_subsamples_contigs_list.txt"
+    with open(master_list_path, "w") as f:
+        for contig in contig_files:
+            f.write(f"{contig}\n")
+
+    os.makedirs("fastani_results", exist_ok=True)
     os.makedirs(os.path.join("fastani_results", "times"), exist_ok=True)
     
-    for query_contig in contig_files:
-        if os.path.getsize(query_contig) == 0:
-            continue
-        path_parts = query_contig.split(os.sep)
-        sample_name = path_parts[-3]
-        subsample_id = path_parts[-2].replace("_assembly", "")
+    output_file = os.path.join("fastani_results", "fastani_all_vs_all_output.txt")
+    time_file = os.path.join("fastani_results", "times", "fastani_all_vs_all_time.txt")
+    
+    fastani_cmd = [
+        "fastANI",
+        "--ql", master_list_path,
+        "--rl", master_list_path,
+        "-o", output_file,
+        "-t", THREADS
+    ]
+    
+    print(f"Running FastANI all-vs-all across {len(contig_files)} total subsamples...")
+    try:
+        start_t = time.time()
+        run_command(fastani_cmd)
+        elapsed_t = time.time() - start_t
         
-        output_file = os.path.join("fastani_results", f"{sample_name}_{subsample_id}_fastani.txt")
-        time_file = os.path.join("fastani_results", "times", f"{sample_name}_{subsample_id}_fastani_time.txt")
+        with open(time_file, "w") as tf:
+            tf.write(str(elapsed_t))
+        print(f"  -> All-vs-All FastANI finished in {elapsed_t:.2f} seconds")
+    except Exception as e:
+        print(f"Error running all-vs-all FastANI: {e}")
         
-        fastani_cmd = [
-            "fastANI",
-            "--query", query_contig,
-            "--refList", ref_list_path,
-            "--output", output_file,
-            "--threads", THREADS
-        ]
-        
-        print(f"Running FastANI for {sample_name} ({subsample_id})...")
-        try:
-            start_t = time.time()
-            run_command(fastani_cmd)
-            elapsed_t = time.time() - start_t
-            
-            with open(time_file, "w") as tf:
-                tf.write(str(elapsed_t))
-            print(f"  -> Finished in {elapsed_t:.2f} seconds")
-        except Exception as e:
-            print(f"Error running FastANI for {query_contig}: {e}")
 
-
-# --- PIPELINE STEP 5: RUN SKANI (WITH TIMING FIXED) ---
-def run_skani(output_folder, genomes_dir):
-    print("=== Executing skani ===")
+# --- PIPELINE STEP 5: RUN SKANI (ALL-VS-ALL SUBSAMPLES) ---
+def run_skani(output_folder):
+    print("=== Executing skani (All-vs-All Subsamples) ===")
+    os.makedirs("skani_results", exist_ok=True)
     os.makedirs(os.path.join("skani_results", "times"), exist_ok=True)
     
-    ref_files = [f for f in glob.glob(os.path.join(genomes_dir, "**", "*.fna"), recursive=True) + \
-                 glob.glob(os.path.join(genomes_dir, "**", "*.fasta"), recursive=True) if os.path.getsize(f) > 0]
-    
-    if not ref_files:
-        return
-
     contig_files = glob.glob(os.path.join(output_folder, "**", "contigs.fasta"), recursive=True)
+    contig_files = [f for f in contig_files if os.path.getsize(f) > 0]
+    
     if not contig_files:
+        print("No contig files found for skani.")
         return
 
-    for query_contig in contig_files:
-        if os.path.getsize(query_contig) == 0:
-            continue
-        
-        path_parts = query_contig.split(os.sep)
-        sample_name = path_parts[-3]
-        subsample_id = path_parts[-2].replace("_assembly", "")
-        
-        skani_out_file = os.path.join("skani_results", f"{sample_name}_{subsample_id}_skani.tsv")
-        time_file = os.path.join("skani_results", "times", f"{sample_name}_{subsample_id}_skani_time.txt")
-        
-        skani_cmd = [
-            "skani", "dist",
-            "-q", query_contig,
-            "-r", *ref_files,
-            "-t", THREADS,
-            "-o", skani_out_file
-        ]
-        
-        print(f"Running skani for {sample_name} ({subsample_id})...")
-        try:
-            start_t = time.time()
-            run_command(skani_cmd)
-            elapsed_t = time.time() - start_t
-            
-            with open(time_file, "w") as tf:
-                tf.write(str(elapsed_t))
-            print(f"  -> Finished in {elapsed_t:.2f} seconds")
-        except Exception as e:
-            print(f"Error running skani for {query_contig}: {e}")
+    master_list_path = "all_subsamples_contigs_list_skani.txt"
+    with open(master_list_path, "w") as f:
+        for contig in contig_files:
+            f.write(f"{contig}\n")
 
+    skani_out_file = os.path.join("skani_results", "skani_all_vs_all_output.tsv")
+    time_file = os.path.join("skani_results", "times", "skani_all_vs_all_time.txt")
+    
+    skani_cmd = [
+        "skani", "triangle",
+        "-l", master_list_path,
+        "-E",
+        "-t", THREADS,
+        "-o", skani_out_file
+    ]
+    
+    print(f"Running skani all-vs-all across {len(contig_files)} total subsamples...")
+    try:
+        start_t = time.time()
+        run_command(skani_cmd)
+        elapsed_t = time.time() - start_t
+        
+        with open(time_file, "w") as tf:
+            tf.write(str(elapsed_t))
+        print(f"  -> All-vs-All skani finished in {elapsed_t:.2f} seconds")
+    except Exception as e:
+        print(f"Error running all-vs-all skani: {e}")
 
-# --- PIPELINE STEP 6: RUN MASH (WITH TIMING FIXED) ---
-def run_mash(output_folder, genomes_dir):
-    print("=== Executing Mash ===")
+# --- PIPELINE STEP 6: RUN MASH (ALL-VS-ALL SUBSAMPLES) ---
+def run_mash(output_folder):
+    print("=== Executing Mash (All-vs-All Subsamples) ===")
+    os.makedirs("mash_results", exist_ok=True)
     os.makedirs(os.path.join("mash_results", "times"), exist_ok=True)
     
-    ref_files = [f for f in glob.glob(os.path.join(genomes_dir, "**", "*.fna"), recursive=True) + \
-                 glob.glob(os.path.join(genomes_dir, "**", "*.fasta"), recursive=True) if os.path.getsize(f) > 0]
-    
-    if not ref_files:
-        return
-
-    sketch_path = "mash_references.msh"
-    sketch_cmd = ["mash", "sketch", "-o", sketch_path] + ref_files
-    print("Sketching reference genomes for Mash...")
-    try:
-        run_command(sketch_cmd)
-    except Exception as e:
-        print(f"Error creating Mash sketch: {e}")
-        return
-
     contig_files = glob.glob(os.path.join(output_folder, "**", "contigs.fasta"), recursive=True)
+    contig_files = [f for f in contig_files if os.path.getsize(f) > 0]
     
-    for query_contig in contig_files:
-        if os.path.getsize(query_contig) == 0:
-            continue
-        path_parts = query_contig.split(os.sep)
-        sample_name = path_parts[-3]
-        subsample_id = path_parts[-2].replace("_assembly", "")
-        
-        mash_out_file = os.path.join("mash_results", f"{sample_name}_{subsample_id}_mash.tab")
-        time_file = os.path.join("mash_results", "times", f"{sample_name}_{subsample_id}_mash_time.txt")
+    if not contig_files:
+        print("No contig files found for Mash.")
+        return
+
+    master_list_path = "all_subsamples_contigs_list_mash.txt"
+    with open(master_list_path, "w") as f:
+        for contig in contig_files:
+            f.write(f"{contig}\n")
+
+    sketch_prefix = "mash_subsamples_archive"
+    sketch_path = f"{sketch_prefix}.msh"
+    
+    sketch_cmd = ["mash", "sketch", "-l", master_list_path, "-o", sketch_prefix]
+    print("Sketching all subsamples for Mash...")
+    
+    mash_out_file = os.path.join("mash_results", "mash_all_vs_all_output.tab")
+    time_file = os.path.join("mash_results", "times", "mash_all_vs_all_time.txt")
+    
+    try:
+        start_t = time.time()
+        run_command(sketch_cmd)
         
         mash_dist_cmd = [
             "mash", "dist",
+            "-p", THREADS,
             sketch_path,
-            query_contig
+            sketch_path
         ]
         
-        print(f"Running Mash dist for {sample_name} ({subsample_id})...")
-        try:
-            start_t = time.time()
-            with open(mash_out_file, "w") as outfile:
-                subprocess.run(mash_dist_cmd, stdout=outfile, check=True)
-            elapsed_t = time.time() - start_t
+        print("Running Mash dist all-vs-all...")
+        with open(mash_out_file, "w") as outfile:
+            subprocess.run(mash_dist_cmd, stdout=outfile, check=True)
             
-            with open(time_file, "w") as tf:
-                tf.write(str(elapsed_t))
-            print(f"  -> Finished in {elapsed_t:.2f} seconds")
-        except Exception as e:
-            print(f"Error running Mash for {query_contig}: {e}")
-
+        elapsed_t = time.time() - start_t
+        with open(time_file, "w") as tf:
+            tf.write(str(elapsed_t))
+        print(f"  -> All-vs-All Mash finished in {elapsed_t:.2f} seconds")
+    except Exception as e:
+        print(f"Error running all-vs-all Mash: {e}")
+        
 
 # --- PIPELINE STEP 7: COMPILE ALL RESULTS INTO A SINGLE CSV (ROBUST PARSING) ---
 def compile_results_to_csv(output_csv="ani_benchmark_summary.csv"):
     print("=== Compiling Results into CSV ===")
     records = []
 
-    # Helper to load recorded execution time from subfolders
-    def get_time(subfolder, prefix, filename_base):
-        time_file = os.path.join(subfolder, "times", f"{filename_base}_{prefix}_time.txt")
+    def get_time(subfolder, filename_base):
+        time_file = os.path.join(subfolder, "times", f"{filename_base}_time.txt")
         if os.path.exists(time_file):
             try:
                 with open(time_file, "r") as tf:
@@ -429,81 +412,69 @@ def compile_results_to_csv(output_csv="ani_benchmark_summary.csv"):
                 pass
         return 0.0
 
-    # 1. Parse FastANI results
-    fastani_files = glob.glob(os.path.join("fastani_results", "*_fastani.txt"))
-    for file in fastani_files:
-        filename_base = os.path.basename(file).replace("_fastani.txt", "")
-        if "_" in filename_base:
-            sample_name, subsample_id = filename_base.rsplit("_", 1)
-        else:
-            sample_name, subsample_id = filename_base, "unknown"
+    # 1. Parse FastANI results (All-vs-All)
+    fastani_output = os.path.join("fastani_results", "fastani_all_vs_all_output.txt")
+    fastani_time = get_time("fastani_results", "fastani_all_vs_all")
 
-        run_time = get_time("fastani_results", "fastani", filename_base)
+    if os.path.exists(fastani_output) and os.path.getsize(fastani_output) > 0:
+        df_fastani = pd.read_csv(
+            fastani_output, sep="\t", header=None, 
+            names=["query", "reference", "ani", "aligned_query", "aligned_ref"]
+        )
+        for _, row in df_fastani.iterrows():
+            q_path = str(row["query"])
+            r_path = str(row["reference"])
+            
+            records.append({
+                "sample": q_path,
+                "subsample": r_path,
+                "tool": "FastANI",
+                "reference": r_path,
+                "ani": float(row["ani"]),
+                "metric_extra": float(row["aligned_query"]),
+                "time_taken_sec": fastani_time
+            })
+            
+    # 2. Parse skani results (All-vs-All)
+    skani_output = os.path.join("skani_results", "skani_all_vs_all_output.tsv")
+    skani_time = get_time("skani_results", "skani_all_vs_all")
 
-        if os.path.getsize(file) > 0:
-            df_fastani = pd.read_csv(file, sep="\t", header=None, 
-                                     names=["query", "reference", "ani", "aligned_fraction_query", "aligned_fraction_ref"])
-            for _, row in df_fastani.iterrows():
-                records.append({
-                    "sample": sample_name,
-                    "subsample": subsample_id,
-                    "tool": "FastANI",
-                    "reference": os.path.basename(str(row["reference"])),
-                    "ani": float(row["ani"]),
-                    "metric_extra": float(row["aligned_fraction_query"]),
-                    "time_taken_sec": run_time
-                })
+    if os.path.exists(skani_output) and os.path.getsize(skani_output) > 0:
+        df_skani = pd.read_csv(skani_output, sep="\t")
+        for _, row in df_skani.iterrows():
+            q_path = str(row["Query_file"])
+            r_path = str(row["Ref_file"])
+            records.append({
+                "sample": q_path,
+                "subsample": r_path,
+                "tool": "skani",
+                "reference": r_path,
+                "ani": float(row["ANI"]),
+                "metric_extra": float(row["Align_fraction_query"]),
+                "time_taken_sec": skani_time
+            })
 
-    # 2. Parse skani results
-    skani_files = glob.glob(os.path.join("skani_results", "*_skani.tsv"))
-    for file in skani_files:
-        filename_base = os.path.basename(file).replace("_skani.tsv", "")
-        if "_" in filename_base:
-            sample_name, subsample_id = filename_base.rsplit("_", 1)
-        else:
-            sample_name, subsample_id = filename_base, "unknown"
+    # 3. Parse Mash results (All-vs-All)
+    mash_output = os.path.join("mash_results", "mash_all_vs_all_output.tab")
+    mash_time = get_time("mash_results", "mash_all_vs_all")
 
-        run_time = get_time("skani_results", "skani", filename_base)
-
-        if os.path.getsize(file) > 0:
-            df_skani = pd.read_csv(file, sep="\t")
-            for _, row in df_skani.iterrows():
-                records.append({
-                    "sample": sample_name,
-                    "subsample": subsample_id,
-                    "tool": "skani",
-                    "reference": os.path.basename(str(row["Ref_file"])),
-                    "ani": float(row["ANI"]),
-                    "metric_extra": float(row["Align_fraction_query"]),
-                    "time_taken_sec": run_time
-                })
-
-    # 3. Parse Mash results
-    mash_files = glob.glob(os.path.join("mash_results", "*_mash.tab"))
-    for file in mash_files:
-        filename_base = os.path.basename(file).replace("_mash.tab", "")
-        if "_" in filename_base:
-            sample_name, subsample_id = filename_base.rsplit("_", 1)
-        else:
-            sample_name, subsample_id = filename_base, "unknown"
-
-        run_time = get_time("mash_results", "mash", filename_base)
-
-        if os.path.getsize(file) > 0:
-            df_mash = pd.read_csv(file, sep="\t", header=None,
-                                  names=["reference", "query", "mash_distance", "p_value", "matching_hashes"])
-            for _, row in df_mash.iterrows():
-                mash_dist = float(row["mash_distance"])
-                approx_ani = (1.0 - mash_dist) * 100
-                records.append({
-                    "sample": sample_name,
-                    "subsample": subsample_id,
-                    "tool": "Mash",
-                    "reference": os.path.basename(str(row["reference"])),
-                    "ani": approx_ani,
-                    "metric_extra": mash_dist,
-                    "time_taken_sec": run_time
-                })
+    if os.path.exists(mash_output) and os.path.getsize(mash_output) > 0:
+        df_mash = pd.read_csv(mash_output, sep="\t", header=None,
+                              names=["reference", "query", "mash_distance", "p_value", "matching_hashes"])
+        for _, row in df_mash.iterrows():
+            q_path = str(row["query"])
+            r_path = str(row["reference"])
+            mash_dist = float(row["mash_distance"])
+            approx_ani = (1.0 - mash_dist) * 100
+            records.append({
+                "sample": q_path,
+                "subsample": r_path,
+                "tool": "Mash",
+                "reference": r_path,
+                "ani": approx_ani,
+                "metric_extra": mash_dist,
+                "time_taken_sec": mash_time
+            })
 
     if records:
         summary_df = pd.DataFrame(records)
@@ -547,8 +518,8 @@ if __name__ == "__main__":
         no_reads_in_subsample=dynamic_reads_target,
     )
     
-    run_fast_ani(output_folder=OUTPUT_FOLDER, genomes_dir=outfile_for_genomes)
-    run_skani(output_folder=OUTPUT_FOLDER, genomes_dir=outfile_for_genomes)
-    run_mash(output_folder=OUTPUT_FOLDER, genomes_dir=outfile_for_genomes)
+    run_fast_ani(output_folder=OUTPUT_FOLDER)
+    run_skani(output_folder=OUTPUT_FOLDER)
+    run_mash(output_folder=OUTPUT_FOLDER)
     
     compile_results_to_csv(output_csv)

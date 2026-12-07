@@ -1,0 +1,157 @@
+import pandas as pd
+import numpy as np
+import os
+import seaborn as sns
+import matplotlib.pyplot as plt
+import itertools
+from scipy import stats
+
+def analyze_and_pivot_benchmarks(csv_path="Lactobacillus_gasseri_ani_benchmark_summary.csv"):
+    print(f"Loading benchmark data from {csv_path}...")
+    if not os.path.exists(csv_path):
+        print(f"Error: Could not find {csv_path}. Make sure the file exists in the directory.")
+        return
+        
+    df = pd.read_csv(csv_path)
+    
+    # 1. Convert raw Mash distance (metric_extra) directly into a percentage
+    df.loc[df['tool'] == 'Mash', 'ani'] = (1.0 - df['metric_extra']) * 100
+
+    # 2. Extract clean sample IDs from file paths for comparison grouping
+    def extract_sample_id(path_str):
+        parts = str(path_str).split('/')
+        return parts[-3] if len(parts) >= 3 else path_str
+
+    df['query_sample'] = df['sample'].apply(extract_sample_id)
+    df['ref_sample'] = df['reference'].apply(extract_sample_id)
+    df['comparison_type'] = np.where(df['query_sample'] == df['ref_sample'], 'Intra-genome', 'Inter-genome')
+    
+    # 3. Print Summary Statistics
+    print("\n--- ANI Summary Statistics by Tool & Comparison Type ---")
+    ani_summary = df.groupby(['tool', 'comparison_type'])['ani'].agg(
+        Count='count', 
+        Mean_ANI='mean', 
+        Median_ANI='median', 
+        Std_Dev='std', 
+        Min_ANI='min', 
+        Max_ANI='max'
+    ).reset_index()
+    print(ani_summary.to_string(index=False))
+    
+    print("\n--- Execution Time Summary by Tool ---")
+    time_summary = df.groupby('tool')['time_taken_sec'].agg(
+        Mean_Time_Sec='mean', 
+        Total_Time_Sec='sum'
+    ).reset_index()
+    print(time_summary.to_string(index=False))
+
+    # 4. Generate and Save Square Matrices for Individual Subsamples
+    print("\n--- Generating Square Matrices for All Subsamples ---")
+    for tool_name in ['FastANI', 'skani', 'Mash']:
+        tool_df = df[df['tool'] == tool_name].copy()
+        if not tool_df.empty:
+            tool_df = tool_df.drop_duplicates(subset=['sample', 'reference'])
+            
+            def get_subsample_label(path_str):
+                parts = str(path_str).split('/')
+                return parts[-2] if len(parts) >= 2 else path_str
+
+            tool_df['query_subsample'] = tool_df['sample'].apply(get_subsample_label)
+            tool_df['ref_subsample'] = tool_df['reference'].apply(get_subsample_label)
+            
+            matrix = tool_df.pivot(index='query_subsample', columns='ref_subsample', values='ani')
+            all_subsamples = sorted(list(set(matrix.index) | set(matrix.columns)))
+            matrix = matrix.reindex(index=all_subsamples, columns=all_subsamples)
+            np.fill_diagonal(matrix.values, 100.0)
+            
+            matrix_filename = f"{tool_name.lower()}_all_subsamples_matrix.csv"
+            matrix.to_csv(matrix_filename)
+            print(f"Saved {tool_name} subsample matrix ({matrix.shape[0]}x{matrix.shape[1]}) to {matrix_filename}")
+
+    # 5. Pivot data for quantitative comparisons
+    pivot_tools = df.pivot_table(
+        index=['sample', 'reference', 'comparison_type'], 
+        columns='tool', 
+        values='ani'
+    ).reset_index()
+
+    # 6. Comprehensive Quantitative Tool Agreement Metrics & Statistical Significance
+    print("\n--- Quantitative Tool Agreement Metrics & Significance ---")
+    tools_available = [t for t in ['FastANI', 'skani', 'Mash'] if t in pivot_tools.columns]
+    
+    metrics_list = []
+    for tool1, tool2 in itertools.combinations(tools_available, 2):
+        valid_subset = pivot_tools.dropna(subset=[tool1, tool2])
+        if not valid_subset.empty:
+            mae = np.mean(np.abs(valid_subset[tool1] - valid_subset[tool2]))
+            rmse = np.sqrt(np.mean((valid_subset[tool1] - valid_subset[tool2])**2))
+            
+            pearson_corr, pearson_p = stats.pearsonr(valid_subset[tool1], valid_subset[tool2])
+            spearman_corr, spearman_p = stats.spearmanr(valid_subset[tool1], valid_subset[tool2])
+            wilcoxon_stat, wilcoxon_p = stats.wilcoxon(valid_subset[tool1], valid_subset[tool2])
+            
+            metrics_list.append({
+                'Tool 1': tool1,
+                'Tool 2': tool2,
+                'MAE (%)': round(mae, 4),
+                'RMSE (%)': round(rmse, 4),
+                'Pearson (r)': round(pearson_corr, 4),
+                'Pearson p-val': f"{pearson_p:.2e}" if pearson_p > 0 else "< 1e-300",
+                'Spearman (Rho)': round(spearman_corr, 4),
+                'Spearman p-val': f"{spearman_p:.2e}" if spearman_p > 0 else "< 1e-300",
+                'Wilcoxon p-val': f"{wilcoxon_p:.2e}" if wilcoxon_p > 0 else "< 1e-300"
+            })
+    
+    metrics_df = pd.DataFrame(metrics_list)
+    print(metrics_df.to_string(index=False))
+    metrics_df.to_csv("tool_agreement_metrics.csv", index=False)
+    print("\nSaved enhanced agreement metrics table to tool_agreement_metrics.csv")
+
+    # 6b. Export Metrics DataFrame as a Clean Table Image
+    fig, ax = plt.subplots(figsize=(13, 3.5))
+    ax.axis('off')
+    ax.axis('tight')
+    
+    table = ax.table(
+        cellText=metrics_df.values, 
+        colLabels=metrics_df.columns, 
+        loc='center', 
+        cellLoc='center'
+    )
+    table.auto_set_font_size(False)
+    table.set_fontsize(9)
+    table.scale(1.2, 1.6)
+    
+    for key, cell in table.get_celld().items():
+        if key[0] == 0:
+            cell.set_facecolor('#4c72b0')
+            cell.set_text_props(color='white', weight='bold')
+
+    plt.title("Quantitative Tool Agreement Metrics & Significance", fontsize=12, fontweight='bold', pad=20)
+    plt.savefig("tool_agreement_metrics_table.png", dpi=300, bbox_inches='tight')
+    plt.close()
+    print("Saved metrics table image as: tool_agreement_metrics_table.png")
+
+    # 7. Generate and Save Clean Grouped Box Plot
+    print("\n--- Generating Clean Box Plot ---")
+    plt.figure(figsize=(10, 6))
+    sns.boxplot(
+        data=df, 
+        x='tool', 
+        y='ani', 
+        hue='comparison_type',
+        palette="Set2",
+        showmeans=True,
+        meanprops={"marker":"o", "markerfacecolor":"white", "markeredgecolor":"black"}
+    )
+    plt.title("ANI Value Distribution by Tool")
+    plt.xlabel("Tool")
+    plt.ylabel("Calculated ANI (%)")
+    plt.legend(title="Comparison Type", bbox_to_anchor=(1.05, 1), loc='upper left')
+    plt.tight_layout()
+    plt.savefig("ani_tool_boxplot.png", dpi=300)
+    print("Saved box plot as ani_tool_boxplot.png")
+    plt.close()
+
+if __name__ == "__main__":
+    analyze_and_pivot_benchmarks()

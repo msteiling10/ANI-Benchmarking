@@ -1,0 +1,327 @@
+import itertools
+import os
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from scipy import stats
+import seaborn as sns
+
+
+def analyze_and_pivot_benchmarks(
+    csv_path="Lactobacillus_gasseri_ani_benchmark_summary.csv",
+    exclude_self_pairs=True,
+    deduplicate_unordered_pairs=True,
+):
+    print(f"Loading benchmark data from {csv_path}...")
+    if not os.path.exists(csv_path):
+        print(
+            f"Error: Could not find {csv_path}. Make sure the file exists in the"
+            " directory."
+        )
+        return
+
+    df = pd.read_csv(csv_path)
+
+    # 1. Convert raw Mash distance (metric_extra) directly into a percentage
+    if "metric_extra" in df.columns:
+        mash_mask = df["tool"].str.lower() == "mash"
+        df.loc[mash_mask, "ani"] = (1.0 - df.loc[mash_mask, "metric_extra"]) * 100.0
+
+    # Normalize tool names slightly while keeping clean display labels
+    tool_name_map = {
+        "fastani": "FastANI",
+        "skani": "skani",
+        "mash": "Mash",
+    }
+    df["tool_clean"] = (
+        df["tool"]
+        .astype(str)
+        .str.strip()
+        .map(lambda x: tool_name_map.get(x.lower(), x))
+    )
+
+    # 2. Extract genome ID and subsample label from file paths
+    # Expected layout: .../genome_id/subsample_id/file.fna (adjust index if your path differs)
+    def extract_genome_id(path_str):
+        parts = [p for p in str(path_str).split("/") if p]
+        return parts[-3] if len(parts) >= 3 else str(path_str)
+
+    def extract_subsample_label(path_str):
+        parts = [p for p in str(path_str).split("/") if p]
+        return parts[-2] if len(parts) >= 2 else str(path_str)
+
+    df["query_genome"] = df["sample"].apply(extract_genome_id)
+    df["ref_genome"] = df["reference"].apply(extract_genome_id)
+    df["query_subsample"] = df["sample"].apply(extract_subsample_label)
+    df["ref_subsample"] = df["reference"].apply(extract_subsample_label)
+
+    df["comparison_type"] = np.where(
+        df["query_genome"] == df["ref_genome"],
+        "Intra-genome",
+        "Inter-genome",
+    )
+    df["is_self_pair"] = df["query_subsample"] == df["ref_subsample"]
+
+    # Create canonical pair keys for optional deduplication
+    pair_sorted = np.sort(
+        df[["query_subsample", "ref_subsample"]].to_numpy(), axis=1
+    )
+    df["unordered_pair"] = [f"{a}__{b}" for a, b in pair_sorted]
+
+    # Filter dataframe for statistical summaries & plotting
+    analysis_df = df.copy()
+    if exclude_self_pairs:
+        analysis_df = analysis_df[~analysis_df["is_self_pair"]].copy()
+
+    if deduplicate_unordered_pairs:
+        # Keeps one representative per unordered subsample pair per tool
+        analysis_df = analysis_df.sort_values(
+            ["tool_clean", "unordered_pair", "sample", "reference"]
+        ).drop_duplicates(subset=["tool_clean", "unordered_pair"])
+
+    # 3. Print Summary Statistics (excluding self-pairs; deduplicated unordered pairs)
+    print(
+        "\n--- ANI Summary Statistics by Tool & Comparison Type"
+        " (Non-self pairs) ---"
+    )
+    ani_summary = (
+        analysis_df.groupby(["tool_clean", "comparison_type"])["ani"]
+        .agg(
+            Count="count",
+            Mean_ANI="mean",
+            Median_ANI="median",
+            IQR=lambda s: np.percentile(s, 75) - np.percentile(s, 25),
+            Std_Dev="std",
+            Min_ANI="min",
+            Max_ANI="max",
+        )
+        .reset_index()
+    )
+    print(ani_summary.to_string(index=False))
+    ani_summary.to_csv("ani_summary_by_tool_and_type.csv", index=False)
+
+    # Within-genome subsample variability across the 10 genomes
+    print("\n--- Within-Genome Subsample ANI Spread (Intra-genome pairs) ---")
+    intra_df = analysis_df[analysis_df["comparison_type"] == "Intra-genome"]
+    if not intra_df.empty:
+        genome_spread = (
+            intra_df.groupby(["tool_clean", "query_genome"])["ani"]
+            .agg(
+                N_Pairs="count",
+                Mean_ANI="mean",
+                Median_ANI="median",
+                Std_Dev="std",
+                Min_ANI="min",
+                Max_ANI="max",
+            )
+            .reset_index()
+        )
+        print(genome_spread.to_string(index=False))
+        genome_spread.to_csv("within_genome_subsample_spread.csv", index=False)
+
+    if "time_taken_sec" in df.columns:
+        print("\n--- Execution Time Summary by Tool (Raw rows) ---")
+        time_summary = (
+            df.groupby("tool_clean")["time_taken_sec"]
+            .agg(
+                Runs="count",
+                Mean_Time_Sec="mean",
+                Median_Time_Sec="median",
+                Total_Time_Sec="sum",
+            )
+            .reset_index()
+        )
+        print(time_summary.to_string(index=False))
+
+    # 4. Generate and Save Square Matrices for Individual Subsamples & Genome Medians
+    print("\n--- Generating Subsample & Genome-Level Matrices ---")
+    ordered_tools = ["FastANI", "skani", "Mash"]
+    present_tools = [
+        t for t in ordered_tools if t in set(df["tool_clean"].unique())
+    ]
+
+    for tool_name in present_tools:
+        tool_raw = df[df["tool_clean"] == tool_name].copy()
+        if tool_raw.empty:
+            continue
+
+        # Aggregate duplicate (query_subsample, ref_subsample) entries if present
+        sub_agg = tool_raw.groupby(
+            ["query_subsample", "ref_subsample"], as_index=False
+        )["ani"].mean()
+        matrix = sub_agg.pivot(
+            index="query_subsample", columns="ref_subsample", values="ani"
+        )
+        all_subsamples = sorted(set(matrix.index) | set(matrix.columns))
+        matrix = matrix.reindex(index=all_subsamples, columns=all_subsamples)
+        np.fill_diagonal(matrix.values, 100.0)
+
+        matrix_filename = f"{tool_name.lower()}_all_subsamples_matrix.csv"
+        matrix.to_csv(matrix_filename)
+        print(
+            f"Saved {tool_name} subsample matrix"
+            f" ({matrix.shape[0]}x{matrix.shape[1]}) to {matrix_filename}"
+        )
+
+        # Genome-level summary matrix (median ANI across subsample pairs)
+        genome_agg = tool_raw.groupby(
+            ["query_genome", "ref_genome"], as_index=False
+        )["ani"].median()
+        g_matrix = genome_agg.pivot(
+            index="query_genome", columns="ref_genome", values="ani"
+        )
+        all_genomes = sorted(set(g_matrix.index) | set(g_matrix.columns))
+        g_matrix = g_matrix.reindex(index=all_genomes, columns=all_genomes)
+        np.fill_diagonal(g_matrix.values, 100.0)
+
+        g_matrix_filename = f"{tool_name.lower()}_genome_median_matrix.csv"
+        g_matrix.to_csv(g_matrix_filename)
+        print(
+            f"Saved {tool_name} genome median matrix"
+            f" ({g_matrix.shape[0]}x{g_matrix.shape[1]}) to {g_matrix_filename}"
+        )
+
+    # 5. Pivot data for quantitative pairwise tool agreement
+    # Index on unordered_pair (when deduplicated) or (query_subsample, ref_subsample)
+    index_cols = (
+        ["unordered_pair", "comparison_type"]
+        if deduplicate_unordered_pairs
+        else ["query_subsample", "ref_subsample", "comparison_type"]
+    )
+    pivot_tools = analysis_df.pivot_table(
+        index=index_cols,
+        columns="tool_clean",
+        values="ani",
+        aggfunc="mean",
+    ).reset_index()
+
+    # 6. Quantitative Tool Agreement Metrics (Overall + Stratified by Comparison Type)
+    print(
+        "\n--- Quantitative Tool Agreement Metrics & Significance (Overall &"
+        " Stratified) ---"
+    )
+    tools_available = [t for t in ordered_tools if t in pivot_tools.columns]
+
+    subsets = [("All (Non-self)", pivot_tools)]
+    for comp_type in ["Intra-genome", "Inter-genome"]:
+        sub = pivot_tools[pivot_tools["comparison_type"] == comp_type]
+        if not sub.empty:
+            subsets.append((comp_type, sub))
+
+    metrics_list = []
+    for subset_label, sub_df in subsets:
+        for tool1, tool2 in itertools.combinations(tools_available, 2):
+            valid = sub_df.dropna(subset=[tool1, tool2])
+            if len(valid) < 2:
+                continue
+
+            diff = valid[tool1] - valid[tool2]
+            mae = np.mean(np.abs(diff))
+            rmse = np.sqrt(np.mean(diff**2))
+            mean_bias = np.mean(diff)
+
+            pearson_r, pearson_p = stats.pearsonr(valid[tool1], valid[tool2])
+            spearman_rho, spearman_p = stats.spearmanr(
+                valid[tool1], valid[tool2]
+            )
+
+            # Wilcoxon signed-rank requires non-zero differences
+            if np.allclose(diff, 0):
+                wilcoxon_p = 1.0
+            else:
+                _, wilcoxon_p = stats.wilcoxon(valid[tool1], valid[tool2])
+
+            metrics_list.append({
+                "Subset": subset_label,
+                "Tool 1": tool1,
+                "Tool 2": tool2,
+                "N": len(valid),
+                "Bias (T1-T2)": round(float(mean_bias), 4),
+                "MAE (%)": round(float(mae), 4),
+                "RMSE (%)": round(float(rmse), 4),
+                "Pearson r": round(float(pearson_r), 4),
+                "Pearson p": (
+                    f"{pearson_p:.2e}" if pearson_p > 0 else "< 1e-300"
+                ),
+                "Spearman rho": round(float(spearman_rho), 4),
+                "Spearman p": (
+                    f"{spearman_p:.2e}" if spearman_p > 0 else "< 1e-300"
+                ),
+                "Wilcoxon p": (
+                    f"{wilcoxon_p:.2e}" if wilcoxon_p > 0 else "< 1e-300"
+                ),
+            })
+
+    metrics_df = pd.DataFrame(metrics_list)
+    print(metrics_df.to_string(index=False))
+    metrics_df.to_csv("tool_agreement_metrics.csv", index=False)
+    print("\nSaved agreement metrics table to tool_agreement_metrics.csv")
+
+    # 6b. Export Metrics DataFrame as a Clean Table Image
+    if not metrics_df.empty:
+        fig_height = max(3.5, 0.45 * len(metrics_df) + 1.5)
+        fig, ax = plt.subplots(figsize=(15, fig_height))
+        ax.axis("off")
+        ax.axis("tight")
+
+        table = ax.table(
+            cellText=metrics_df.values,
+            colLabels=metrics_df.columns,
+            loc="center",
+            cellLoc="center",
+        )
+        table.auto_set_font_size(False)
+        table.set_fontsize(8.5)
+        table.scale(1.15, 1.5)
+
+        for key, cell in table.get_celld().items():
+            if key[0] == 0:
+                cell.set_facecolor("#4c72b0")
+                cell.set_text_props(color="white", weight="bold")
+
+        plt.title(
+            "Quantitative Tool Agreement Metrics & Significance",
+            fontsize=12,
+            fontweight="bold",
+            pad=16,
+        )
+        plt.savefig(
+            "tool_agreement_metrics_table.png", dpi=300, bbox_inches="tight"
+        )
+        plt.close()
+        print(
+            "Saved metrics table image as: tool_agreement_metrics_table.png"
+        )
+
+    # 7. Generate and Save Grouped Box Plot
+    print("\n--- Generating Grouped Box Plot ---")
+    plt.figure(figsize=(10, 6))
+    sns.boxplot(
+        data=analysis_df,
+        x="tool_clean",
+        y="ani",
+        hue="comparison_type",
+        order=present_tools,
+        hue_order=["Intra-genome", "Inter-genome"],
+        palette="Set2",
+        showmeans=True,
+        meanprops={
+            "marker": "o",
+            "markerfacecolor": "white",
+            "markeredgecolor": "black",
+        },
+    )
+    plt.title("ANI Distribution by Tool and Comparison Type")
+    plt.xlabel("Tool")
+    plt.ylabel("Calculated ANI (%)")
+    plt.legend(
+        title="Comparison Type", bbox_to_anchor=(1.02, 1), loc="upper left"
+    )
+    plt.tight_layout()
+    plt.savefig("ani_tool_boxplot.png", dpi=300)
+    plt.close()
+    print("Saved box plot as ani_tool_boxplot.png")
+
+
+if __name__ == "__main__":
+    analyze_and_pivot_benchmarks()

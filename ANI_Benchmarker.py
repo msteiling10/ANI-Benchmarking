@@ -18,14 +18,14 @@ Entrez.email = "msteiling@luc.edu" #replace this with your email
 # ==============================================================================
 # CONFIGURATION ZONE - Update various parameters here
 # ==============================================================================
-organism = "Lactobacillus_gasseri" # Add the organism you are querying for file names, I recommend no gaps
-infile = "Lactobacillus_gasseri.tsv" # Infile name, formatted as tsv
+organism = "Neisseria_gonorrhoeae" # Add the organism you are querying for file names, I recommend no gaps
+infile = "Neisseria_gonorrhoeae_testing_data.tsv" # Infile name, formatted as tsv
 
 # Directory Outputs
 outfile_for_genomes = "testing_genomes" 
 outfile_for_fastq = "./fastq_data"
 OUTPUT_FOLDER = "./results"
-output_csv="Lactobacillus_gasseri_ani_benchmark_summary.csv"
+output_csv="Neisseria_gonorrhoeae_benchmark_summary_dec6.csv"
 
 # Filtering Thresholds & Settings
 contamination_threshold = 5.0 #this number can be adjusted to allow for more or less contamination 
@@ -34,7 +34,7 @@ CONDA_ENV = "ANI_conda_environment" # Conda environment containing all required 
 max_samples = 10
 
 # Tool Settings
-SUBSAMPLES = 100 #this controls the number of subsamples, high numbers will take longer
+SUBSAMPLES = 10 #this controls the number of subsamples, high numbers will take longer
 NO_READS_IN_SUBSAMPLE = 100000 # Placeholder, overwritten dynamically by 20x calculation
 THREADS = "15" #update number of used threads here
 RANDOM_SEED = 1 # Set random seed so the same area of genome is grabbed 

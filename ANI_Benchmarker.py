@@ -18,8 +18,8 @@ Entrez.email = "msteiling@luc.edu" #replace this with your email
 # ==============================================================================
 # CONFIGURATION ZONE - Update various parameters here
 # ==============================================================================
-organism = "Neisseria_gonorrhoeae" # Add the organism you are querying for file names, I recommend no gaps
-infile = "Neisseria_gonorrhoeae_testing_data.tsv" # Infile name, formatted as tsv
+organism = "Lactobacillus_gasseri" # Add the organism you are querying for file names, I recommend no gaps
+infile = "Lactobacillus_gasseri.tsv" # Infile name, formatted as tsv
 
 # Directory Outputs
 outfile_for_genomes = "testing_genomes" 

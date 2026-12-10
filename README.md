@@ -78,4 +78,5 @@ nohup python ANI_Benchmarker.py
 ### Run the Statistics Pipeline
 To analyze the data produced by the ANI benchmarking pipeline, the outfile path can be added to the stats code in the configuration zone. Additionally, other configuration options are available as the top of the stats pipeline. Several graphs will be produced, such as a graph of average time by tool, and kernel density estimates of ANI values for intra, inter, and all-against-all genome comparisons. To run, see snippet below:
 ```Bash
-nohup python
+nohup python ANI_Statistics_Runner.py
+```
